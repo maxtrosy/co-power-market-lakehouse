@@ -1,0 +1,45 @@
+{
+  "silver_rows": 618265,
+  "start": "2015-01-01 00:00:00-05:00",
+  "end": "2026-11-30 23:00:00-05:00",
+  "monthly_price_vs_oni_correlations": {
+    "oni_lag_-6_months": 0.09770456599690316,
+    "oni_lag_-5_months": 0.19052652817416563,
+    "oni_lag_-4_months": 0.2756593665557272,
+    "oni_lag_-3_months": 0.3655737662685809,
+    "oni_lag_-2_months": 0.4472263084482379,
+    "oni_lag_-1_months": 0.4909933430262111,
+    "oni_lag_+0_months": 0.511723989093019,
+    "oni_lag_+1_months": 0.5004293968233985,
+    "oni_lag_+2_months": 0.4671638082821595,
+    "oni_lag_+3_months": 0.41525408972197403,
+    "oni_lag_+4_months": 0.35439606508434596,
+    "oni_lag_+5_months": 0.29630083942152063,
+    "oni_lag_+6_months": 0.2497962286006689
+  },
+  "monthly_price_oni_pairs": 142,
+  "mean_monthly_price_by_enso_phase": {
+    "cold": {
+      "months": 31,
+      "mean_cop_kwh": 188.9072950655319
+    },
+    "neutral": {
+      "months": 59,
+      "mean_cop_kwh": 250.5265739301292
+    },
+    "warm": {
+      "months": 52,
+      "mean_cop_kwh": 440.94785788512485
+    }
+  },
+  "reservoir_price_correlation": -0.11958066632573139,
+  "reservoir_price_days": 4352,
+  "forecast": {
+    "train_rows": 83558,
+    "test_rows": 20890,
+    "seasonal_naive_mae": 0.33688101978506463,
+    "seasonal_naive_mape": 0.0378157364280466,
+    "calendar_model_mae": 1.6628662435261419,
+    "calendar_model_mape": 0.1715208568658394
+  }
+}

@@ -11,7 +11,7 @@ backfill:
 
 stream:
 	docker compose --profile streaming up -d stream-consumer
-uv run copower replay --speed 3600
+	uv run copower replay --speed 3600
 
 transform:
 	uv run copower transform

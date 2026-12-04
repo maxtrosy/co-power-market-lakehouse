@@ -2,19 +2,33 @@
 
 from __future__ import annotations
 
+from io import StringIO
+
 import pandas as pd
 
 ONI_URL = "https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/enso/oni/v6/"
 SEASONS = ["DJF", "JFM", "FMA", "MAM", "AMJ", "MJJ", "JJA", "JAS", "ASO", "SON", "OND", "NDJ"]
 
 
-def fetch_oni() -> pd.DataFrame:
-    """Read NOAA's v6 seasonal ONI table as year/season/index rows."""
-    tables = pd.read_html(ONI_URL, match="Year DJF JFM")
-    table = next((t for t in tables if str(t.columns[0]).lower().startswith("year")), None)
+def fetch_oni(source: str | StringIO = ONI_URL) -> pd.DataFrame:
+    """Read NOAA's v6 seasonal ONI table as year/season/index rows.
+
+    The NOAA page lays the table out with plain ``<td>`` cells and repeats the
+    ``Year DJF JFM ...`` header row every decade, so the header is located by content.
+    """
+    tables = pd.read_html(source, match="DJF", flavor="lxml")
+    table = None
+    for candidate in tables:
+        first = candidate.iloc[:, 0].astype(str).str.strip().str.lower()
+        if (first == "year").any() and candidate.shape[1] >= len(SEASONS) + 1:
+            table = candidate
+            break
     if table is None:
         raise ValueError("NOAA ONI table was not found; upstream page layout may have changed")
-    table.columns = [str(c).strip() for c in table.columns]
+    header_rows = table.iloc[:, 0].astype(str).str.strip().str.lower() == "year"
+    header = [str(c).strip() for c in table.loc[header_rows].iloc[0]]
+    table = table.loc[~header_rows].copy()
+    table.columns = header
     table = table.rename(columns={table.columns[0]: "year"})
     long = table.melt(
         id_vars="year",

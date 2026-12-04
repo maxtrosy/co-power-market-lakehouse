@@ -65,6 +65,12 @@ def run_analysis(data_dir: Path | None = None) -> dict[str, object]:
             [monthly.rename("spot_price_cop_kwh"), oni_series.rename("oni_c")], axis=1
         ).dropna()
         results["monthly_price_oni_pairs"] = len(aligned)
+        phases = oni.set_index("timestamp")["enso_phase"]
+        by_phase = pd.concat([monthly.rename("price"), phases], axis=1).dropna()
+        results["mean_monthly_price_by_enso_phase"] = {
+            phase: {"months": int(len(group)), "mean_cop_kwh": float(group["price"].mean())}
+            for phase, group in by_phase.groupby("enso_phase")
+        }
         if not aligned.empty:
             fig, ax = plt.subplots(figsize=(11, 5))
             ax.plot(
@@ -79,6 +85,9 @@ def run_analysis(data_dir: Path | None = None) -> dict[str, object]:
             ax2.axhline(0.5, color="tab:red", linestyle="--", alpha=0.4)
             ax2.axhline(-0.5, color="tab:red", linestyle="--", alpha=0.4)
             ax2.set_ylabel("ONI °C (overlapping season)")
+            handles = ax.get_legend_handles_labels()[0] + ax2.get_legend_handles_labels()[0]
+            ax.legend(handles=handles, loc="upper left")
+            ax.set_title("Monthly mean spot price (nominal) vs NOAA ONI")
             fig.tight_layout()
             fig.savefig(output / "monthly-price-oni.png", dpi=150)
             plt.close(fig)

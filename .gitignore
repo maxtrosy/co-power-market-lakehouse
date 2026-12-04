@@ -14,3 +14,6 @@ dbt/dbt_packages/
 /tests/fixtures/
 spark-warehouse/
 .DS_Store
+
+*.egg-info/
+dbt/.user.yml
