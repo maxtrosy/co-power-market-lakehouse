@@ -1,0 +1,21 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: {python-version: '3.12', enable-cache: true}
+      - run: uv sync --all-extras
+      - run: uv run ruff check .
+      - run: uv run mypy src/
+      - run: uv run pytest
+      - name: Build small dbt fixture
+        run: |
+          uv run python tests/build_dbt_fixture.py
+          uv run dbt build --project-dir dbt --profiles-dir dbt --vars '{fixture: true}'
+        env:
+          SILVER_PARQUET: ${{ github.workspace }}/tests/fixtures/market_events.parquet
+          ONI_FILE: ${{ github.workspace }}/tests/fixtures/oni.csv
+          DBT_DUCKDB_PATH: ${{ github.workspace }}/tests/fixtures/ci.duckdb

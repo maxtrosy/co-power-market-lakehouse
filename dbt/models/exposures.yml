@@ -1,0 +1,15 @@
+version: 2
+exposures:
+  - name: power_market_dashboard
+    label: Colombian power-market dashboard
+    type: application
+    maturity: low
+    url: http://localhost:8501
+    description: Streamlit dashboard for market, hydrology, ENSO, forecast and quality outputs.
+    depends_on:
+      - ref('fct_hourly_market')
+      - ref('fct_daily_hydrology')
+      - ref('agg_monthly_price_vs_enso')
+      - ref('agg_demand_profile')
+    owner:
+      name: Project maintainer

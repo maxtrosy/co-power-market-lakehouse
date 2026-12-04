@@ -1,0 +1,14 @@
+version: 2
+models:
+  - name: stg_market_events
+    columns:
+      - name: metric
+        tests: [not_null]
+      - name: timestamp
+        tests: [not_null]
+      - name: entity_id
+        tests: [not_null]
+  - name: fct_hourly_market
+    columns:
+      - name: timestamp
+        tests: [not_null, unique]

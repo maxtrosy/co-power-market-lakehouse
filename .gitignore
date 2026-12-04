@@ -1,0 +1,16 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.py[cod]
+data/
+!data/.gitkeep
+logs/
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+/tests/fixtures/
+spark-warehouse/
+.DS_Store
