@@ -1,11 +1,19 @@
 name: copower_market
-version: '1.0.0'
+version: '2.0.0'
 config-version: 2
 profile: copower_market
 model-paths: [models]
+seed-paths: [seeds]
 test-paths: [tests]
 clean-targets: [target, dbt_packages]
+vars:
+  # A day of national demand below this share of its previous 28-day median is treated as still
+  # incomplete at XM. The lowest real day since 2015 (a 1 January) is at 0.75.
+  preliminary_demand_ratio: 0.6
 models:
   copower_market:
     staging: {+materialized: view}
     marts: {+materialized: table}
+seeds:
+  copower_market:
+    cpi_monthly: {+column_types: {month: date, cpi_index: double}}

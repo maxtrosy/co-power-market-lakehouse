@@ -8,7 +8,12 @@ from pathlib import Path
 
 from copower.ingest.xm import iter_bronze_records
 from copower.settings import settings
-from copower.transform import enrich_resource_metadata, normalize_response, rolling_price_features
+from copower.transform import (
+    deduplicate_events,
+    enrich_resource_metadata,
+    normalize_response,
+    rolling_price_features,
+)
 
 
 def replay_bronze(speed: float = 3600.0) -> int:
@@ -40,11 +45,15 @@ def replay_bronze(speed: float = 3600.0) -> int:
 
         metric = Metric(**meta)
         if metric.metric_type == "HourlyEntities":
-            events.extend(normalize_response(metric, record["response"]))
+            events.extend(
+                normalize_response(metric, record["response"], record.get("retrieved_at"))
+            )
     enrich_resource_metadata(
         events, settings.data_dir / "lakehouse" / "bronze" / "dimensions" / "resources.json"
     )
-    events.sort(key=lambda e: (e["timestamp"], e["metric"], e["entity_id"]))
+    # Overlapping windows repeat hours; stable sorting leaves the last download at the end.
+    events.sort(key=lambda e: e["retrieved_at"] or "")
+    events = deduplicate_events(events)
     price_features = {row["timestamp"]: row for row in rolling_price_features(events)}
     for event in events:
         if event["metric"] == "PrecBolsNaci":

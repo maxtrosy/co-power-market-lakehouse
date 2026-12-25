@@ -15,13 +15,34 @@ from copower.ingest.xm import Metric
 UTC_MINUS_FIVE = timezone(timedelta(hours=-5))
 COLOMBIA_HOLIDAYS = holidays.country_holidays("CO")
 
+# Catalog unit -> (silver unit, factor). XM's catalog says "%" but the API returns fractions
+# (0.67 for a system that is 67% full), so percentages need scaling as much as energy does.
+UNIT_CONVERSIONS: dict[str, tuple[str, float]] = {
+    "kWh": ("GWh", 1e-6),
+    "%": ("%", 100.0),
+}
 
-def normalize_response(metric: Metric, payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Convert observed XM response shapes to one row per timestamp and entity."""
+
+def convert_unit(raw_value: Any, catalog_unit: str) -> tuple[float, str]:
+    """Return the value and unit stored in silver for one raw XM number."""
+    unit, factor = UNIT_CONVERSIONS.get(catalog_unit, (catalog_unit, 1.0))
+    # Rounding removes binary noise such as 66.93950000000001 without losing XM's precision.
+    return round(float(raw_value) * factor, 9), unit
+
+
+def normalize_response(
+    metric: Metric, payload: dict[str, Any], retrieved_at: str | None = None
+) -> list[dict[str, Any]]:
+    """Convert observed XM response shapes to one row per timestamp and entity.
+
+    `retrieved_at` travels with every row so a later download always beats an earlier one,
+    whatever order the bronze files are processed in.
+    """
     rows: list[dict[str, Any]] = []
     collection_key = "HourlyEntities" if metric.metric_type == "HourlyEntities" else "DailyEntities"
     for item in payload.get("Items", []):
         item_date = date.fromisoformat(item["Date"])
+        is_holiday = item_date in COLOMBIA_HOLIDAYS
         for entity in item.get(collection_key, []):
             values = entity.get("Values", {})
             # XM uses generic Id values such as "Embalse" and carries the actual
@@ -39,6 +60,7 @@ def normalize_response(metric: Metric, payload: dict[str, Any]) -> list[dict[str
                     continue
                 hour = int(hour_key[-2:]) - 1 if hour_key else 0
                 local_ts = datetime.combine(item_date, time(hour=hour), tzinfo=UTC_MINUS_FIVE)
+                value, unit = convert_unit(raw_value, metric.units)
                 rows.append(
                     {
                         "metric": metric.metric_id,
@@ -46,24 +68,23 @@ def normalize_response(metric: Metric, payload: dict[str, Any]) -> list[dict[str
                         "entity_type": metric.entity,
                         "entity_id": entity_id,
                         "entity_name": entity_name,
-                        "value": float(raw_value) / 1_000_000
-                        if metric.units == "kWh"
-                        else float(raw_value),
-                        "unit": "GWh" if metric.units == "kWh" else metric.units,
+                        "value": value,
+                        "unit": unit,
                         "date": item_date.isoformat(),
                         "hour": hour,
-                        "is_holiday": item_date in COLOMBIA_HOLIDAYS,
+                        "is_holiday": is_holiday,
                         "technology": "",
                         "resource_type": "",
                         "energy_source": "",
                         "region": "",
+                        "retrieved_at": retrieved_at,
                     }
                 )
     return rows
 
 
 def deduplicate_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep the last seen version of each metric, timestamp, and entity key."""
+    """Keep the last seen version of each metric, timestamp, and entity key, in time order."""
     unique: dict[tuple[str, str, str], dict[str, Any]] = {}
     for event in events:
         key = (str(event["metric"]), str(event["timestamp"]), str(event["entity_id"]))

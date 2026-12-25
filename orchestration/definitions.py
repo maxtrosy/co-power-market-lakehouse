@@ -1,10 +1,11 @@
-"""Daily incremental and manually triggered full XM assets."""
+"""Daily incremental pipeline and manually triggered backfills."""
 
 import json
 from datetime import date
 
 from dagster import (
     AssetCheckResult,
+    AssetCheckSeverity,
     AssetExecutionContext,
     DailyPartitionsDefinition,
     Definitions,
@@ -14,17 +15,18 @@ from dagster import (
     define_asset_job,
 )
 
+from copower.analysis.enso import refresh_oni
+from copower.gold import build_gold
 from copower.ingest.xm import load_metrics
 from copower.lakehouse import build_silver
-from copower.quality.checks import validate_snapshot
-from copower.settings import settings
+from copower.quality.checks import write_quality_report
 
 
-@asset(description="Fetch catalog-selected XM data and write raw request windows to bronze.")
+@asset(description="Fetch what is new in XM, plus the recent days it may still correct.")
 def xm_bronze(context: AssetExecutionContext) -> dict[str, int]:
-    """Load a recent incremental window for the daily schedule."""
-    counts = load_metrics(incremental=True, end=date.today())
-    context.add_output_metadata({"metric_counts": str(counts)})
+    """Load from the last stored day, however long ago the previous run was."""
+    counts = load_metrics(incremental=True)
+    context.add_output_metadata({"metric_counts": json.dumps(counts)})
     return counts
 
 
@@ -38,16 +40,29 @@ def xm_backfill_day(context: AssetExecutionContext) -> dict[str, int]:
     return load_metrics(start=partition_date, end=partition_date)
 
 
-@asset(deps=[xm_bronze], description="Normalize events and idempotently upsert Delta silver.")
-def silver_market_events(context: AssetExecutionContext) -> int:
-    """Build silver Delta from all currently landed bronze windows."""
-    rows = build_silver()
-    context.add_output_metadata({"row_count": rows, "delta_table": "silver/market_events"})
-    return rows
+@asset(deps=[xm_bronze], description="Merge new and changed bronze windows into Delta silver.")
+def silver_market_events(context: AssetExecutionContext) -> dict[str, int]:
+    """Bring silver up to date and refresh the Parquet snapshot."""
+    result = build_silver()
+    context.add_output_metadata(dict(result))
+    return result
+
+
+@asset(description="Download NOAA's Oceanic Niño Index.")
+def noaa_oni() -> int:
+    """Refresh the ONI series the monthly mart joins."""
+    return refresh_oni()
+
+
+@asset(deps=[silver_market_events, noaa_oni], description="Build and test the dbt marts.")
+def gold_marts() -> None:
+    """Run dbt; a failing model or data test fails the asset."""
+    build_gold()
 
 
 daily_job = define_asset_job(
-    "daily_market_incremental", selection=[xm_bronze, silver_market_events]
+    "daily_market_incremental",
+    selection=[xm_bronze, silver_market_events, noaa_oni, gold_marts],
 )
 daily_schedule = ScheduleDefinition(
     job=daily_job, cron_schedule="0 7 * * *", execution_timezone="America/Bogota"
@@ -56,28 +71,23 @@ daily_schedule = ScheduleDefinition(
 
 @asset_check(asset=silver_market_events, blocking=True)
 def silver_data_quality() -> AssetCheckResult:
-    """Expose unique-key, range and hourly completeness checks in the Dagster UI."""
-    parquet = settings.data_dir / "lakehouse" / "silver_parquet" / "market_events.parquet"
-    if not parquet.exists():
-        report = {"passed": False, "reason": "silver parquet snapshot is missing"}
-        quality_path = settings.data_dir / "data_quality.json"
-        quality_path.parent.mkdir(parents=True, exist_ok=True)
-        quality_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-        return AssetCheckResult(passed=False, metadata=report)
-    report = validate_snapshot(parquet)
-    quality_path = settings.data_dir / "data_quality.json"
-    quality_path.parent.mkdir(parents=True, exist_ok=True)
-    quality_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    """Stop before gold when silver is wrong; only warn when XM is late or still correcting."""
+    report = write_quality_report()
     metadata = {
-        key: json.dumps(value) if not isinstance(value, str) else value
+        key: value if isinstance(value, str) else json.dumps(value, default=str)
         for key, value in report.items()
         if key != "passed"
     }
-    return AssetCheckResult(passed=report["passed"], metadata=metadata)
+    if report["errors"]:
+        return AssetCheckResult(passed=False, metadata=metadata)
+    return AssetCheckResult(
+        passed=not report["warnings"], severity=AssetCheckSeverity.WARN, metadata=metadata
+    )
 
 
 defs = Definitions(
-    assets=[xm_bronze, xm_backfill_day, silver_market_events],
+    assets=[xm_bronze, xm_backfill_day, silver_market_events, noaa_oni, gold_marts],
     asset_checks=[silver_data_quality],
+    jobs=[daily_job],
     schedules=[daily_schedule],
 )
