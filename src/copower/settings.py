@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     xm_request_delay_seconds: float = 0.25
     xm_max_retries: int = 5
+    # XM publishes recent days incomplete and corrects them later. Incremental loads re-read
+    # this many days; 31 is the catalog's request limit, so it costs one or two calls per metric.
+    xm_revision_days: int = 31
+    silver_vacuum_hours: int = 168
     kafka_bootstrap_servers: str = "localhost:19092"
     schema_registry_url: str = "http://localhost:18081"
     minio_endpoint: str | None = None

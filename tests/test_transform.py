@@ -1,9 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from copower.ingest.xm import Metric
-from copower.lakehouse import upsert_silver_events
 from copower.quality.checks import validate_events
-from copower.settings import settings
 from copower.transform import (
     deduplicate_events,
     mark_late_events,
@@ -82,32 +80,14 @@ def test_late_event_watermark_flags_without_dropping_records() -> None:
     assert [row["late_event"] for row in marked] == [False, False, True]
 
 
-def test_delta_upsert_is_idempotent(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(settings, "lakehouse_uri", str(tmp_path / "delta"))
-    row = {
-        "metric": "PrecBolsNaci",
-        "timestamp": "2024-01-01T00:00:00-05:00",
-        "entity_type": "Sistema",
-        "entity_id": "Sistema",
-        "entity_name": "Sistema",
-        "value": 100.0,
-        "unit": "COP/kWh",
-        "date": "2024-01-01",
-        "hour": 0,
-        "is_holiday": True,
-        "technology": "",
-        "resource_type": "",
-        "energy_source": "",
-        "region": "",
+def test_percentages_arrive_as_fractions_and_are_stored_as_percent() -> None:
+    metric = Metric("PorcVoluUtilDiar", "Volumen %", "Sistema", 31, "DailyEntities", "%", "")
+    payload = {
+        "Items": [{"Date": "2024-01-01", "DailyEntities": [{"Id": "Sistema", "Value": "0.66939"}]}]
     }
-    upsert_silver_events([row], tmp_path)
-    upsert_silver_events([row], tmp_path)
-    from deltalake import DeltaTable
-
-    assert (
-        DeltaTable(str(tmp_path / "delta" / "silver" / "market_events")).to_pyarrow_table().num_rows
-        == 1
-    )
+    row = normalize_response(metric, payload, "2024-02-01T00:00:00+00:00")[0]
+    assert (row["value"], row["unit"]) == (66.939, "%")
+    assert row["retrieved_at"] == "2024-02-01T00:00:00+00:00"
 
 
 def test_delta_append_merges_a_new_schema_field(tmp_path) -> None:

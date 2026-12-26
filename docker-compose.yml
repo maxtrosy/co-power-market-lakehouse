@@ -79,6 +79,7 @@ services:
     build: .
     profiles: ["dashboard"]
     command: ["streamlit", "run", "app/dashboard.py", "--server.address=0.0.0.0"]
+    environment: {DATA_DIR: /data}
     ports: ["8501:8501"]
     volumes: ["./data:/data"]
 volumes:

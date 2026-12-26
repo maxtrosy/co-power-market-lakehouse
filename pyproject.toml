@@ -1,6 +1,6 @@
 [project]
 name = "co-power-market-lakehouse"
-version = "0.1.0"
+version = "0.2.0"
 description = "A reproducible batch and streaming lakehouse for Colombia's wholesale electricity market"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -19,7 +19,6 @@ dependencies = [
   "pyarrow>=18,<20",
   "pydantic>=2.9,<3",
   "scikit-learn>=1.5,<2",
-  "statsmodels>=0.14,<1",
   "streamlit>=1.40,<2",
 ]
 

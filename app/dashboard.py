@@ -1,166 +1,172 @@
-"""Streamlit dashboard for measured Colombian market lakehouse snapshots."""
+"""Streamlit dashboard over the gold marts and the published analysis."""
 
+import json
 from pathlib import Path
+from typing import Any
 
+import altair as alt
+import duckdb
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title="Colombian Power Market", page_icon="⚡", layout="wide")
-st.title("Colombian wholesale power market")
-st.caption("Historical XM data · UTC−05:00 · Kafka replay is a simulation, not a live feed")
+from copower.settings import settings
 
-root = Path("/data") if Path("/data/lakehouse").exists() else Path("data")
-silver_path = root / "lakehouse" / "silver_parquet" / "market_events.parquet"
-if not silver_path.exists():
-    st.info(
-        "No silver snapshot yet. Run `make backfill` and `make transform` to populate the lakehouse."
+# Both colours stay readable on Streamlit's light and dark themes.
+BLUE, GRAY = "#2a78d6", "#8a9199"
+ROOT = Path(settings.data_dir)
+GOLD = ROOT / "gold.duckdb"
+
+
+@st.cache_data(show_spinner="Reading the gold marts…")
+def query(sql: str, version: float) -> pd.DataFrame:
+    """Run one read-only query; `version` changes with the file, which refreshes the cache."""
+    with duckdb.connect(str(GOLD), read_only=True) as connection:
+        return connection.execute(sql).df()
+
+
+def read_json(name: str) -> dict[str, Any] | None:
+    path = ROOT / name
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def line(frame: pd.DataFrame, x: str, y: str, title: str, colour: str = BLUE) -> alt.Chart:
+    """Draw one series with a hover tooltip."""
+    return (
+        alt.Chart(frame)
+        .mark_line(color=colour, strokeWidth=1.6)
+        .encode(
+            x=alt.X(f"{x}:T", title=None),
+            y=alt.Y(f"{y}:Q", title=title),
+            tooltip=[alt.Tooltip(f"{x}:T", title="Date"), alt.Tooltip(f"{y}:Q", format=",.1f")],
+        )
+        .properties(height=240)
     )
+
+
+st.set_page_config(page_title="Colombian power market", page_icon="⚡", layout="wide")
+st.title("Colombian wholesale power market")
+st.caption("Historical data from XM, NOAA and DANE. It is not a live feed.")
+
+if not GOLD.exists():
+    st.info("There are no gold marts yet. Run `make pipeline` to build them.")
     st.stop()
 
-events = pd.read_parquet(silver_path)
-events["timestamp"] = pd.to_datetime(events["timestamp"], utc=True).dt.tz_convert("America/Bogota")
-price = events.loc[events.metric == "PrecBolsNaci"].sort_values("timestamp")
-demand = events.loc[events.metric == "DemaCome"].sort_values("timestamp")
-generation = events.loc[events.metric == "Gene"].sort_values("timestamp")
-reservoir = events.loc[events.metric == "VoluUtilDiarEner"].sort_values("timestamp")
+VERSION = GOLD.stat().st_mtime
+daily = query("select * from fct_daily_market order by event_date", VERSION)
+monthly = query("select * from agg_monthly_price_vs_enso order by month", VERSION)
 
-latest_price = float(price.iloc[-1].value) if not price.empty else None
-latest_demand = float(demand.iloc[-1].value) if not demand.empty else None
-latest_date = (
-    events.timestamp.max().strftime("%Y-%m-%d %H:%M %Z") if not events.empty else "No records"
-)
-metric_a, metric_b, metric_c = st.columns(3)
-metric_a.metric(
-    "Latest spot price", f"{latest_price:,.2f} COP/kWh" if latest_price is not None else "No data"
-)
-metric_b.metric(
-    "Latest commercial demand",
-    f"{latest_demand:,.3f} GWh" if latest_demand is not None else "No data",
-)
-metric_c.metric("Latest event time", latest_date)
+last = daily.iloc[-1]
+complete = daily.loc[~daily.is_demand_preliminary & daily.commercial_demand_gwh.notna()]
+columns = st.columns(4)
+columns[0].metric("Mean spot price, last day", f"{last.spot_price_cop_kwh:,.0f} COP/kWh")
+if not complete.empty:
+    columns[1].metric(
+        "Demand, last complete day", f"{complete.iloc[-1].commercial_demand_gwh:,.0f} GWh"
+    )
+columns[2].metric("Reservoirs", f"{last.reservoir_pct:.0f}% full")
+columns[3].metric("River inflows", f"{last.inflow_pct_of_normal:.0f}% of normal")
+st.caption(f"Data up to {last.event_date:%d %B %Y}.")
 
-st.subheader("Price and demand")
-price_col, demand_col = st.columns(2)
-if not price.empty:
-    price_col.line_chart(price.set_index("timestamp")["value"], y_label="COP/kWh")
-else:
-    price_col.info("Spot-price series is not present in this snapshot.")
-if not demand.empty:
-    demand_col.line_chart(demand.set_index("timestamp")["value"], y_label="GWh")
-else:
-    demand_col.info("Demand series is not present in this snapshot.")
+preliminary = daily.loc[daily.is_demand_preliminary, "event_date"]
+if not preliminary.empty:
+    days = ", ".join(f"{day:%d %b %Y}" for day in preliminary)
+    st.warning(f"XM has only published part of the demand of {days}. It is left out below.")
 
-if "price_spike" in events.columns:
-    spikes = events.loc[(events.metric == "PrecBolsNaci") & events.price_spike.fillna(False)]
-    st.subheader("Replay spike alerts")
-    if spikes.empty:
-        st.caption("No price spikes have been emitted by the replay consumer yet.")
-    else:
-        st.dataframe(
-            spikes[["timestamp", "value", "trailing_24h_mean"]].tail(20),
-            use_container_width=True,
-            hide_index=True,
+st.subheader("Spot price")
+real = st.toggle("Constant pesos (adjusted for inflation)", value=True)
+price_column = "real_spot_price_cop_kwh" if real else "spot_price_cop_kwh"
+if real and daily.real_price_pesos_of.notna().any():
+    st.caption(f"Pesos of {daily.real_price_pesos_of.max():%B %Y}, using DANE's CPI.")
+st.altair_chart(line(daily, "event_date", price_column, "COP/kWh"), width="stretch")
+
+st.subheader("El Niño, rivers and price")
+st.caption(
+    "Monthly averages. El Niño months come with drier rivers, and dry rivers with higher prices."
+)
+st.altair_chart(line(monthly, "month", "oni_c", "El Niño index (°C)", GRAY), width="stretch")
+st.altair_chart(
+    line(monthly, "month", "inflow_pct_of_normal", "Inflows (% of normal)"), width="stretch"
+)
+st.altair_chart(
+    line(monthly, "month", "mean_real_spot_price_cop_kwh", "Real price (COP/kWh)"), width="stretch"
+)
+
+st.subheader("Demand next week")
+analysis = read_json("analysis_results.json")
+forecast_path = ROOT / "demand_forecast.parquet"
+if forecast_path.exists():
+    recent = query(
+        """select timestamp, commercial_demand_gwh as gwh, 'Measured' as series
+           from fct_hourly_market
+           where not is_demand_preliminary and commercial_demand_gwh is not null
+           order by timestamp desc limit 504""",
+        VERSION,
+    )
+    forecast = pd.read_parquet(forecast_path).rename(columns={"forecast_gwh": "gwh"})
+    both = pd.concat([recent, forecast.assign(series="Forecast")])
+    both["timestamp"] = pd.to_datetime(both["timestamp"], utc=True)
+    chart = (
+        alt.Chart(both)
+        .mark_line(strokeWidth=1.6)
+        .encode(
+            x=alt.X("timestamp:T", title=None),
+            y=alt.Y("gwh:Q", title="GWh per hour", scale=alt.Scale(zero=False)),
+            color=alt.Color(
+                "series:N",
+                title=None,
+                scale=alt.Scale(domain=["Measured", "Forecast"], range=[GRAY, BLUE]),
+                legend=alt.Legend(orient="top"),
+            ),
+            tooltip=["timestamp:T", alt.Tooltip("gwh:Q", format=".2f"), "series:N"],
         )
-else:
-    st.caption("Spike flags appear in silver after running the Kafka replay and consumer.")
-
-st.subheader("Generation mix")
-if not generation.empty and "technology" in generation.columns:
-    categorized = generation.loc[generation.technology.fillna("") != ""]
-    if categorized.empty:
-        st.info(
-            "XM resource records are present, but the live resource catalog did not classify them."
-        )
-    else:
-        mix = categorized.groupby([pd.Grouper(key="timestamp", freq="MS"), "technology"])[
-            "value"
-        ].sum()
-        mix = mix.unstack("technology", fill_value=0)
-        share = mix.div(mix.sum(axis=1).replace(0, pd.NA), axis=0)
-        st.area_chart(share, y_label="Share of generation", stack="normalize")
-else:
-    st.info("No resource-level generation data is present in this snapshot.")
-
-st.subheader("Hydrology and ENSO")
-hydro_col, enso_col = st.columns(2)
-if not reservoir.empty and not price.empty:
-    daily_price = (
-        price.set_index("timestamp")["value"].resample("D").mean().rename("Spot price (COP/kWh)")
+        .properties(height=280)
     )
-    daily_volume = (
-        reservoir.groupby(pd.Grouper(key="timestamp", freq="D"))["value"]
-        .sum()
-        .rename("Reservoir volume (GWh)")
+    st.altair_chart(chart, width="stretch")
+else:
+    st.info("Run `copower analyze` to publish next week's forecast.")
+if analysis:
+    scores = analysis["forecast"]
+    st.caption(
+        f"Mean error one week ahead, measured on {scores['test_rows']:,} hours the model had "
+        "not seen."
     )
-    hydro = pd.concat([daily_volume, daily_price], axis=1).dropna()
-    if not hydro.empty:
-        hydro_col.scatter_chart(hydro, x="Reservoir volume (GWh)", y="Spot price (COP/kWh)")
-    else:
-        hydro_col.info("Reservoir and spot-price dates do not overlap yet.")
-else:
-    hydro_col.info("Reservoir volume and spot price are needed for this comparison.")
-
-oni_path = root / "lakehouse" / "silver" / "oni.csv"
-if oni_path.exists() and not price.empty:
-    oni = pd.read_csv(oni_path)
-    oni["timestamp"] = pd.to_datetime(oni["timestamp"], utc=True).dt.tz_convert("America/Bogota")
-    monthly_price = price.set_index("timestamp")["value"].resample("MS").mean().rename("Spot price")
-    monthly_oni = oni.set_index("timestamp")["oni"].rename("ONI")
-    enso = pd.concat([monthly_price, monthly_oni], axis=1).dropna()
-    enso_col.line_chart(enso, y_label="Spot price (COP/kWh) · ONI (°C)")
-    enso_col.caption(
-        "ONI seasons overlap three months; the two plotted series have different scales."
+    labels = {
+        "same_hour_last_week": "Same hour last week",
+        "mean_of_last_4_weeks": "Mean of the last 4 weeks",
+        "model": "Model",
+    }
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Method": label,
+                    "All hours": f"{scores['errors'][name]['mape_pct']:.1f}%",
+                    "Public holidays": f"{scores['errors_on_holidays'][name]['mape_pct']:.1f}%",
+                }
+                for name, label in labels.items()
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
     )
+
+st.subheader("Data quality")
+report = read_json("data_quality.json")
+if report is None:
+    st.info("Run `copower check` to publish the data-quality report.")
 else:
-    enso_col.info("Run `copower analyze` to fetch NOAA's ONI series and align it with spot price.")
-
-st.subheader("Demand forecast baseline")
-if not demand.empty and len(demand) >= 24 * 14:
-    demand_series = demand.set_index("timestamp")["value"]
-    last_days = demand_series.tail(24 * 21)
-    forecast_frame = pd.DataFrame(
-        {
-            "Actual demand (GWh)": last_days,
-            "Same hour last week": demand_series.shift(168).reindex(last_days.index),
-        }
-    )
-    st.line_chart(forecast_frame, y_label="GWh")
-    try:
-        from copower.analysis.forecast import evaluate_demand_forecast
-
-        scores = evaluate_demand_forecast(demand[["timestamp", "value"]])
-        score_a, score_b = st.columns(2)
-        score_a.metric("Seasonal-naive holdout MAE", f"{scores['seasonal_naive_mae']:.5f} GWh")
-        score_b.metric("Calendar model holdout MAE", f"{scores['calendar_model_mae']:.5f} GWh")
-    except ValueError as exc:
-        st.info(str(exc))
-else:
-    st.info("At least two weeks of hourly demand are needed for the forecast baseline.")
-
-st.subheader("Data quality and load audit")
-quality_left, quality_right = st.columns(2)
-quality_left.dataframe(
-    events.groupby("metric").size().rename("silver rows").reset_index(),
-    use_container_width=True,
-    hide_index=True,
-)
-quality_report_path = root / "data_quality.json"
-if quality_report_path.exists():
-    import json
-
-    quality_report = json.loads(quality_report_path.read_text(encoding="utf-8"))
-    if quality_report.get("passed"):
-        quality_right.success("Dagster silver quality checks passed.")
-    else:
-        quality_right.error("Dagster silver quality checks failed.")
-        quality_right.write(quality_report.get("errors", quality_report.get("reason")))
-else:
-    quality_right.info("Run the silver data-quality asset in Dagster to publish check results.")
-audit_path = root / "load_audit.jsonl"
+    if report["passed"]:
+        st.success("All silver checks passed.")
+    for error in report["errors"]:
+        st.error(error)
+    for warning in report["warnings"]:
+        st.warning(warning)
+audit_path = ROOT / "load_audit.jsonl"
 if audit_path.exists():
     audit = pd.read_json(audit_path, lines=True)
-    failures = audit.loc[audit.status == "failure"] if "status" in audit else pd.DataFrame()
-    quality_left.metric("Failed loads", len(failures))
-    quality_left.dataframe(audit.tail(20), use_container_width=True, hide_index=True)
-else:
-    quality_left.info("No XM load audit has been written yet.")
+    st.caption(f"Failed loads: {(audit.status == 'failure').sum()}. Latest loads:")
+    st.dataframe(
+        audit[["metric", "start", "end", "rows", "status"]].tail(10),
+        hide_index=True,
+        width="stretch",
+    )

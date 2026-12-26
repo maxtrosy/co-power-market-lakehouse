@@ -1,14 +1,65 @@
 version: 2
+
+seeds:
+  - name: cpi_monthly
+    description: >
+      Colombia's consumer price index, national total, base December 2018 = 100. Source: DANE,
+      "Índices - Serie de empalme" (anex-IPC-Indices-nov2026.xlsx, updated 7 December 2026).
+      Add one row a month; prices after the last month have no real-price value until then.
+    columns:
+      - name: month
+        data_tests: [not_null, unique]
+      - name: cpi_index
+        data_tests: [not_null]
+
 models:
   - name: stg_market_events
+    description: One row per metric, timestamp and entity, as exported from the Delta silver table.
     columns:
       - name: metric
-        tests: [not_null]
+        data_tests: [not_null]
       - name: timestamp
-        tests: [not_null]
+        data_tests: [not_null]
       - name: entity_id
-        tests: [not_null]
+        data_tests: [not_null]
+      - name: value
+        data_tests: [not_null]
+  - name: stg_oni
+    description: NOAA's Oceanic Niño Index, each overlapping season dated on its middle month.
+    columns:
+      - name: month
+        data_tests: [not_null, unique]
+      - name: enso_phase
+        data_tests:
+          - accepted_values:
+              arguments: {values: [warm, neutral, cold]}
+  - name: stg_deflator
+    description: Factor that turns nominal pesos into pesos of the last month with a published CPI.
   - name: fct_hourly_market
+    description: National price, demand and generation by hour. Energy is in GWh.
     columns:
       - name: timestamp
-        tests: [not_null, unique]
+        data_tests: [not_null, unique]
+      - name: is_demand_preliminary
+        description: True when XM had only published part of that day's demand.
+        data_tests: [not_null]
+      - name: is_price_spike
+        description: Price above the mean of the previous 24 hours by more than 2 standard deviations.
+        data_tests: [not_null]
+  - name: fct_daily_hydrology
+    description: Reservoir level (percent of useful volume) and river inflows against their normal.
+    columns:
+      - name: event_date
+        data_tests: [not_null, unique]
+  - name: fct_daily_market
+    description: Daily price in nominal and constant pesos, with demand and hydrology next to it.
+    columns:
+      - name: event_date
+        data_tests: [not_null, unique]
+  - name: agg_monthly_price_vs_enso
+    description: Monthly price, reservoirs, inflows and El Niño index.
+    columns:
+      - name: month
+        data_tests: [not_null, unique]
+  - name: agg_demand_profile
+    description: Mean demand by hour, weekday (0 = Sunday) and holiday, without preliminary days.

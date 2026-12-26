@@ -1,16 +1,30 @@
-{{ config(materialized='table') }}
-
-with monthly_price as (
-    select date_trunc('month', event_date)::date as month,
-           avg(value) as mean_spot_price_cop_kwh,
-           count(*) as hourly_observations
-    from {{ ref('stg_market_events') }}
-    where metric = 'PrecBolsNaci'
+with market as (
+    select
+        date_trunc('month', event_date)::date as month,
+        avg(spot_price_cop_kwh) as mean_spot_price_cop_kwh,
+        avg(real_spot_price_cop_kwh) as mean_real_spot_price_cop_kwh,
+        any_value(real_price_pesos_of) as real_price_pesos_of,
+        avg(reservoir_pct) as mean_reservoir_pct,
+        count(*) as days
+    from {{ ref('fct_daily_market') }}
+    where spot_price_cop_kwh is not null
     group by month
-), oni as (
-    select make_date(cast(year as integer), cast(month as integer), 1) as month,
-           cast(oni as double) as oni_c
-    from read_csv_auto('{{ env_var("ONI_FILE", "data/lakehouse/silver/oni.csv") }}')
+),
+
+inflows as (
+    select
+        date_trunc('month', event_date)::date as month,
+        100 * sum(comparable_inflow_gwh) / nullif(sum(comparable_normal_gwh), 0)
+            as inflow_pct_of_normal
+    from {{ ref('fct_daily_hydrology') }}
+    group by month
 )
-select monthly_price.*, oni.oni_c
-from monthly_price left join oni using (month)
+
+select
+    market.*,
+    inflows.inflow_pct_of_normal,
+    oni.oni_c,
+    oni.enso_phase
+from market
+left join inflows using (month)
+left join {{ ref('stg_oni') }} as oni using (month)

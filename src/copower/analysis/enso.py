@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from io import StringIO
+from pathlib import Path
 
 import pandas as pd
+
+from copower.settings import settings
 
 ONI_URL = "https://www.cpc.ncep.noaa.gov/products/analysis_monitoring/enso/oni/v6/"
 SEASONS = ["DJF", "JFM", "FMA", "MAM", "AMJ", "MJJ", "JJA", "JAS", "ASO", "SON", "OND", "NDJ"]
@@ -70,3 +73,23 @@ def label_persistent_episodes(
         start = end
     ordered["enso_phase"] = labels
     return ordered
+
+
+def oni_path(data_dir: Path | None = None) -> Path:
+    """Return the ONI file dbt reads."""
+    return (data_dir or settings.data_dir) / "lakehouse" / "silver" / "oni.csv"
+
+
+def refresh_oni(data_dir: Path | None = None, source: str | StringIO = ONI_URL) -> int:
+    """Download the ONI table, label its episodes and store it for the gold models."""
+    oni = fetch_oni(source)
+    # Each season is dated on its middle month: DJF is January, JFM is February...
+    oni["month"] = oni["season"].map({season: i for i, season in enumerate(SEASONS, 1)})
+    oni["timestamp"] = pd.to_datetime(dict(year=oni.year, month=oni.month, day=1)).dt.tz_localize(
+        "America/Bogota"
+    )
+    oni = label_persistent_episodes(oni)
+    path = oni_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    oni.to_csv(path, index=False)
+    return len(oni)
